@@ -1,10 +1,13 @@
-"""只访问指定的 GitHub 私有仓库。一个实验用一个固定的 run 标识。"""
+"""只访问指定的 GitHub 仓库。一个实验用一个固定的 run 标识。"""
 import json
 import os
 import subprocess
 import time
 
 from protocol import PLAN, RESULT, Reject, checked, dump, fence, read_fence, require
+
+DEFAULT_REPO = "Sakura0001/db-test-relay"
+PUBLIC_REPO_ID = 1515039094
 
 LABELS = {
     "pending": ("fbca04", "待执行"),
@@ -50,13 +53,16 @@ class Board:
         expected = self.worker if role == "work" else self.owner
         require(self.api("@user")["login"].lower() == expected)
 
-    def private(self):
+    def verify_repo(self):
         repo = self.api()
-        require(repo["private"] is True and repo["has_issues"]
-                and repo["full_name"].lower() == self.repo.lower())
+        require(repo["has_issues"] and repo["full_name"].lower() == self.repo.lower())
+        if self.repo.lower() == DEFAULT_REPO.lower():
+            require(repo.get("id") == PUBLIC_REPO_ID)
+        else:
+            require(repo["private"] is True)
 
     def init(self):
-        self.private()
+        self.verify_repo()
         labels = {item["name"] for item in self.api("/labels?per_page=100")}
         for label, (color, description) in LABELS.items():
             if label not in labels:
@@ -66,12 +72,13 @@ class Board:
         return self.prefix + f"Round-{n:03}"
 
     def issues(self):
-        self.private()
+        self.verify_repo()
         rows = {}
         for page in range(1, 11):
             batch = self.api(f"/issues?state=all&per_page=100&page={page}&creator={self.owner}")
             for row in batch:
-                if "pull_request" in row or not row["title"].startswith(self.prefix):
+                if ("pull_request" in row or row["user"]["login"].lower() != self.owner
+                        or not row["title"].startswith(self.prefix)):
                     continue
                 suffix = row["title"][len(self.prefix):]
                 require(suffix.startswith("Round-") and suffix[6:].isdigit())
@@ -100,20 +107,32 @@ class Board:
     def plan(self, row):
         return read_fence(row["body"], PLAN)
 
+    def worker_comments(self, row):
+        # 公开讨论不参与状态机。限制分页，超限时停止而不截断结果。
+        if row["comments"] == 0:
+            return []
+        trusted = []
+        for page in range(1, 11):
+            batch = self.api(f'/issues/{row["number"]}/comments?per_page=100&page={page}')
+            trusted.extend(c for c in batch if c["user"]["login"].lower() == self.worker)
+            if len(batch) < 100:
+                return trusted
+        raise Reject("评论超出读取上限，已停止。")
+
     def result(self, row):
-        comments = self.api(f'/issues/{row["number"]}/comments?per_page=100')
-        require(len(comments) == 1 and comments[0]["user"]["login"].lower() == self.worker)
+        comments = self.worker_comments(row)
+        require(len(comments) == 1)
         return read_fence(comments[0]["body"], RESULT, self.plan(row))
 
     def current(self, row, expected):
-        self.private()
+        self.verify_repo()
         fresh = self.api(f'/issues/{row["number"]}')
         require(self.state(fresh) == expected and fresh["body"] == row["body"]
                 and fresh["title"] == row["title"])
         return fresh
 
     def create(self, n, plan):
-        self.private()
+        self.verify_repo()
         row = self.api("/issues", "POST", title=self.title(n),
                        body=fence(checked(plan, PLAN)), labels=["pending"])
         require(self.state(row) == "pending")
@@ -121,7 +140,10 @@ class Board:
 
     def change(self, row, old, new):
         fresh = self.current(row, old)
-        require(fresh["comments"] == (1 if new in ("reviewed", "completed", "failed") else 0))
+        if new in ("reviewed", "completed", "failed"):
+            self.result(fresh)
+        else:
+            require(not self.worker_comments(fresh))
         # 只替换本项目状态，保留用户手动添加的暂停标签。
         path = f'/issues/{row["number"]}/labels'
         self.api(path, "POST", labels=[new])
@@ -130,6 +152,6 @@ class Board:
 
     def report(self, row, result):
         clean = checked(result, RESULT, self.plan(row))
-        require(self.current(row, "running")["comments"] == 0)
+        require(not self.worker_comments(self.current(row, "running")))
         self.api(f'/issues/{row["number"]}/comments', "POST", body=fence(clean))
         self.change(row, "running", "failed" if clean["signal"] == "执行失败" else "completed")

@@ -8,8 +8,8 @@ import sys
 import time
 
 from agents import STOP, check_stop, execute, propose
-from github_board import Board
-from protocol import FAIL, HALT, Reject, require
+from github_board import Board, DEFAULT_REPO
+from protocol import FAIL, HALT, Reject, dump, require
 
 
 def tick(board, role, limit, agent=None, allow_write=False):
@@ -67,10 +67,22 @@ def tick(board, role, limit, agent=None, allow_write=False):
     return "done", f'已发布 https://github.com/{board.repo}/issues/{row["number"]}'
 
 
+def status(board):
+    records = []
+    for row in board.issues():
+        state = board.state(row)
+        record = dict(url=f'https://github.com/{board.repo}/issues/{row["number"]}',
+                      state=state, plan=board.plan(row))
+        if state in ("completed", "reviewed", "failed"):
+            record["result"] = board.result(row)
+        records.append(record)
+    return records
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("role", choices=["init", "plan", "work"])
-    parser.add_argument("--repo", default="Sakura0001/db-test-relay")
+    parser.add_argument("role", choices=["init", "status", "plan", "work"])
+    parser.add_argument("--repo", default=DEFAULT_REPO)
     parser.add_argument("--run", default="pilot", help="两端一致的非敏感实验编号")
     parser.add_argument("--worker", help="内网 GitHub 用户名，默认仓库所有者")
     parser.add_argument("--rounds", type=int, default=3, help="总轮数上限 1~20")
@@ -88,9 +100,12 @@ def main():
     if args.role != "work" and args.agent is not None:
         parser.error("--agent 仅供执行端使用")
     board = Board(args.repo, args.run, args.worker)
+    if args.role == "status":
+        print(dump(status(board)))
+        return
     if args.role == "init":
         board.init()
-        print("私有仓库和标签就绪")
+        print("仓库和标签就绪")
         return
     STOP.parent.mkdir(mode=0o700, exist_ok=True)
     with (STOP.parent / (args.role + ".lock")).open("a") as lock:

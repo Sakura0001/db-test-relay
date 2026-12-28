@@ -1,14 +1,27 @@
 # 数据库测试协作
 
-Codex 根据历史指标制定测试计划，内网 AI 主动领取任务，在本地执行并回传脱敏统计。两端都通过 HTTPS 访问同一个 GitHub 私有仓库。无需开入站端口、部署网站或添加 Webhook。
+Codex 根据历史指标制定测试计划，内网 AI 主动领取任务，在本地执行并回传脱敏统计。两端都通过 HTTPS 访问同一个 GitHub 仓库。无需开入站端口、部署网站或添加 Webhook。
 
 [任务看板](https://github.com/Sakura0001/db-test-relay/issues) · [SQLite 演示记录](https://github.com/Sakura0001/db-test-relay/issues/1) · [首轮正式计划](https://github.com/Sakura0001/db-test-relay/issues/2)
 
+**默认仓库是公开的。** 任何人都能看到计划、执行账号、时间、异常分类和统计值。只发布可公开的合成测试信息。程序按仓库 ID 和名称识别本仓库，其他仓库仍须为私有。只处理所有者创建的任务和配置的执行账号提供的结果，忽略旁观者的 Issue 与评论。
+
+## 用 Codex 技能操作
+
+项目自带 [db-test-relay 技能](skills/db-test-relay/SKILL.md)。在可信的本地项目根目录运行一次安装命令，保留项目目录供技能调用。
+
+```sh
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
+ln -s "$PWD/skills/db-test-relay" "${CODEX_HOME:-$HOME/.codex}/skills/db-test-relay"
+```
+
+新对话中输入 `$db-test-relay 查看 pilot 进度` 或 `$db-test-relay 为 pilot 推进一轮规划`。只读查询也可直接运行 `python3 relay.py status --run pilot`，不会领取任务或发布评论。
+
 ## 启动
 
-支持 macOS、Linux，使用 Python 3.9+ 标准库、GitHub CLI。规划端另需已登录的 Codex CLI，需支持 `codex exec --output-schema --ignore-user-config`。内网端无需安装 Codex。使用前确认允许把下述测试分类和统计值发送至 GitHub 及规划模型。
+支持 macOS、Linux，使用 Python 3.9+ 标准库、GitHub CLI。规划端另需已登录的 Codex CLI，需支持 `codex exec --output-schema --ignore-user-config`。内网端无需安装 Codex。使用前确认允许把下述测试分类和统计值发布到公开 GitHub 并发送给规划模型。
 
-两端在各自的项目目录运行。仓库已初始化，`pilot` 第 1 轮已发布。默认规划和执行共用仓库所有者的 GitHub 用户名。建议内网用仅授权本仓库的 fine-grained token，授予 Issues 读写，通过安全的环境注入方式提供 `GH_TOKEN`。不需要把本机 GitHub 登录文件复制到内网。可通过批准的方式离线拷贝本项目到内网，直接从私有仓库克隆还需要 Contents 读取权限。
+两端在各自的项目目录运行。仓库已初始化，`pilot` 第 1 轮已发布。默认规划和执行共用仓库所有者的 GitHub 用户名。建议内网用仅授权本仓库的 fine-grained token，授予 Issues 读写，通过安全的环境注入方式提供 `GH_TOKEN`。不需要把本机 GitHub 登录文件复制到内网。可通过批准的方式离线拷贝本项目到内网，公开仓库可匿名克隆，更新 Issue 仍需鉴权。
 
 **外网 Mac** 在本项目目录运行以下命令。没有新结果时只查 GitHub，不调用 Codex。
 
@@ -39,7 +52,7 @@ python3 relay.py work --run pilot --watch --agent /path/to/internal-ai
 
 - 具体场景与异常类别见 [protocol.py](protocol.py)。`operations` 含失败操作。每秒总操作数上限为 `qps`，不是每个线程单独计算。一个计划最多 4 并发、10 次/秒、120 秒。
 - [规划提示词](prompts/planner.md)和执行提示词均要求脱敏。计划与结果都采用精确字段白名单、固定枚举和有界整数，禁止自由文本、重复键、嵌套数据和附加字段。模型不能通过 Issue 下发命令或地址。程序仅把校验后重建的对象发往另一端。
-- 原始输出解析失败、超时或命令失败时，只上传固定的“执行失败”和零值，丢弃原文。原始 SQL、日志及错误详情由内网工具单独保留在受控目录。代码不会把标准错误转发到 GitHub。请勿在 Issue 手工粘贴诊断材料，每轮只允许一条机器结果评论。
+- 原始输出解析失败、超时或命令失败时，只上传固定的“执行失败”和零值，丢弃原文。原始 SQL、日志及错误详情由内网工具单独保留在受控目录。代码不会把标准错误转发到 GitHub。请勿在 Issue 手工粘贴诊断材料，每轮只允许指定执行账号发布一条机器结果评论。
 - 中转程序限制任务参数并在计划时长加 60 秒后终止本地命令进程组。具体速率、目标、语句超时、事务清理与合成数据范围必须由本地执行器强制落实。程序会移除子进程环境中的 `GH_*`、`GITHUB_*`，无法隔离同用户的文件、钥匙串或网络。请使用独立受限账号或容器，阻止 AI 直连外网或读取中转凭据。不要给模型配置可访问业务数据的权限。白名单不能识别故意藏在合法数字中的数据。
 
 ## 验证
@@ -48,7 +61,7 @@ python3 relay.py work --run pilot --watch --agent /path/to/internal-ai
 python3 -m unittest -v
 ```
 
-离线测试应全部通过。如需在自己的私有仓库做端到端验证，使用一个全新的实验编号，下面三步会调用一次 Codex 并在 GitHub 留下一条真实演示记录。
+离线测试应全部通过。如需在本仓库做端到端验证，使用一个全新的实验编号，下面三步会调用一次 Codex 并在 GitHub 留下一条真实演示记录。
 
 ```sh
 python3 relay.py plan --run demo02 --rounds 1

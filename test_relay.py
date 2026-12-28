@@ -5,9 +5,9 @@ import unittest
 from unittest.mock import patch
 
 from agents import execute
-from github_board import Board
+from github_board import Board, DEFAULT_REPO, PUBLIC_REPO_ID
 from protocol import FAIL, PLAN, RESULT, Reject, decode, dump, fence, read_fence
-from relay import tick
+from relay import status, tick
 
 P = dict(scenario="只读基线", focus="延迟", seconds=30, concurrency=1, qps=2)
 R = dict(signal="正常", operations=20, errors=0, p95_ms=2)
@@ -19,10 +19,11 @@ class MockBoard(Board):
         self.rows = []
         self.comments = {}
         self.is_private = True
+        self.repo_id = 1
 
     def api(self, path="", method="GET", **fields):
         if not path:
-            return dict(private=self.is_private, has_issues=True, full_name=self.repo)
+            return dict(id=self.repo_id, private=self.is_private, has_issues=True, full_name=self.repo)
         if "state=all" in path:
             return self.rows.copy()
         if path == "/issues" and method == "POST":
@@ -41,6 +42,9 @@ class MockBoard(Board):
             if method == "POST":
                 self.comments[n].append(dict(user=dict(login=self.worker), **fields))
                 row["comments"] += 1
+            if method == "GET":
+                start = (int(path.split("page=")[-1]) - 1) * 100
+                return self.comments[n][start:start+100]
             return self.comments[n]
         if method == "DELETE":
             row["labels"].remove(dict(name=parts[4]))
@@ -105,10 +109,37 @@ class RelayTests(unittest.TestCase):
         with self.assertRaises(Reject):
             tick(self.board, "plan", 1)
 
+    def test_public_repo_is_pinned(self):
+        b = self.board
+        b.is_private = False
+        b.repo = DEFAULT_REPO
+        with self.assertRaises(Reject):
+            b.verify_repo()
+        b.repo_id = PUBLIC_REPO_ID
+        b.verify_repo()
+
+    def test_public_comments_and_read_only_status(self):
+        b = self.board
+        b.comments[1].extend([dict(user=dict(login="outsider"), body="untrusted")] * 100)
+        self.row["comments"] = 100
+        self.assertEqual(status(b)[0]["state"], "pending")
+        with patch("relay.execute", return_value=R):
+            self.assertEqual(tick(b, "work", 1)[0], "done")
+        self.assertEqual(status(b)[0]["result"], R)
+        self.assertNotIn("untrusted", dump(status(b)))
+        self.assertEqual(b.state(self.row), "completed")
+        b.comments[1].append(b.comments[1][-1])
+        self.row["comments"] += 1
+        with self.assertRaises(Reject):
+            tick(b, "plan", 1)
+
     def test_untrusted_authors(self):
         self.row["user"]["login"] = "unknown"
+        with patch("relay.execute") as executor:
+            self.assertEqual(tick(self.board, "work", 1)[0], "wait")
+            executor.assert_not_called()
         with self.assertRaises(Reject):
-            tick(self.board, "work", 1)
+            self.board.state(self.row)
         self.row["user"]["login"] = "owner"
         with patch("relay.execute", return_value=R):
             tick(self.board, "work", 1)
